@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Основные цвета для "белого" чистого стиля -->
+    <color name="brand_purple">#6366F1</color> <!-- Indigo accent -->
+    <color name="brand_blue">#3B82F6</color>
+
+    <color name="gray_bg">#F8FAFC</color> <!-- Очень светлый фон -->
+    <color name="option_bg">#FFFFFF</color> <!-- Белые карточки -->
+
+    <color name="correct_bg">#22C55E</color> <!-- Чистый зеленый -->
+    <color name="wrong_bg">#EF4444</color>   <!-- Чистый красный -->
+
+    <color name="border_dark">#1E293B</color> <!-- Основной текст (Slate 800) -->
+    <color name="muted_gray">#64748B</color>   <!-- Вторичный текст (Slate 500) -->
+    <color name="track_gray">#E2E8F0</color>   <!-- Линии и границы (Slate 200) -->
+
+    <!-- Дополнительные оттенки для состояний -->
+    <color name="correct_light">#DCFCE7</color>
+    <color name="wrong_light">#FEE2E2</color>
+
+    <!-- Difficulty Colors -->
+    <color name="difficulty_easy">#4CAF50</color>
+    <color name="difficulty_medium">#FF9800</color>
+    <color name="difficulty_hard">#F44336</color>
+</resources>
