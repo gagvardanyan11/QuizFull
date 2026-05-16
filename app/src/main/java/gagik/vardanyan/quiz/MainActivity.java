@@ -40,12 +40,32 @@ public class MainActivity extends AppCompatActivity {
     private MaterialButton btnMulti;
     private MaterialButton btnEasy, btnMedium, btnHard;
     private CircularProgressIndicator progressAi;
-    private TextView tvLevel;
+    private TextView tvLevel, tvStreak, tvDailyTopic, tvTitle, tvAdvisorInsight;
+    private View cardDaily, cardAdvisor;
+    private LinearLayout llTrendingContainer;
+    private ImageView ivAvatar;
     private com.google.android.material.progressindicator.LinearProgressIndicator pbExperience;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
+    private final String[] DAILY_TOPICS = {
+            "История Древнего Рима", "Великие открытия", "Мировая кухня",
+            "Космические миссии", "Классическая музыка", "Мифология",
+            "Чудеса света", "Животные океана", "Кино 90-х"
+    };
+
+    private static final int SPEECH_REQUEST_CODE = 101;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // Apply theme from settings before super.onCreate
+        ThemeManager.applyTheme(this);
+
+        SharedPreferences prefs = getSharedPreferences("app_prefs", MODE_PRIVATE);
+        boolean isDark = prefs.getBoolean("dark_mode", false);
+        androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(isDark ? 
+                androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES : 
+                androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_NO);
+
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
@@ -60,7 +80,45 @@ public class MainActivity extends AppCompatActivity {
         btnHard = findViewById(R.id.btnHard);
         progressAi = findViewById(R.id.progressAi);
         tvLevel = findViewById(R.id.tvLevel);
+        tvStreak = findViewById(R.id.tvStreak);
         pbExperience = findViewById(R.id.pbExperience);
+        cardDaily = findViewById(R.id.cardDaily);
+        tvDailyTopic = findViewById(R.id.tvDailyTopic);
+        cardAdvisor = findViewById(R.id.cardAdvisor);
+        tvAdvisorInsight = findViewById(R.id.tvAdvisorInsight);
+        llTrendingContainer = findViewById(R.id.llTrendingContainer);
+
+        setupDailyChallenge();
+        setupAiAdvisor();
+        loadTrendingTopics();
+
+        findViewById(R.id.cardProgression).setOnClickListener(v -> {
+            showProgressionMenu();
+        });
+
+        findViewById(R.id.btnSettings).setOnClickListener(v -> {
+            startActivity(new Intent(this, SettingsActivity.class));
+        });
+
+        findViewById(R.id.btnKnowledge).setOnClickListener(v -> {
+            startActivity(new Intent(this, KnowledgeBaseActivity.class));
+        });
+
+        findViewById(R.id.cardDaily).setOnLongClickListener(v -> {
+            showQuestsDialog();
+            return true;
+        });
+
+        com.google.android.material.textfield.TextInputLayout til = findViewById(R.id.tilTopic);
+        til.setEndIconOnClickListener(v -> startSpeechToText());
+
+        findViewById(R.id.ivAvatar).setOnClickListener(v -> {
+            startActivity(new Intent(this, ProfileActivity.class));
+        });
+        
+        findViewById(R.id.tvTitle).setOnClickListener(v -> {
+            startActivity(new Intent(this, ProfileActivity.class));
+        });
 
         updateProgressUI();
 
@@ -74,7 +132,7 @@ public class MainActivity extends AppCompatActivity {
                 btnMulti.setBackgroundTintList(ColorStateList.valueOf(Color.TRANSPARENT));
                 btnMulti.setTextColor(ContextCompat.getColor(this, R.color.muted_gray));
             } else {
-                Toast.makeText(this, "Мультиплеер скоро будет", Toast.LENGTH_SHORT).show();
+                startActivity(new Intent(this, LobbyActivity.class));
                 group.check(R.id.btnSolo);
             }
         });
@@ -106,32 +164,216 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
 
-            setLoading(true);
             String finalTopic = topicText;
             int finalDiff = diff;
             int finalTimeSec = timeSec;
+
             executor.execute(() -> {
                 try {
-                    String quizJson = AiQuizService.generateQuizJson(apiKey, finalTopic, questionCount, finalTimeSec, finalDiff);
+                    String apiKeyForStyle = BuildConfig.GEMINI_API_KEY;
+                    String style = AiQuizService.suggestCategoryStyle(apiKeyForStyle, finalTopic);
+
                     runOnUiThread(() -> {
-                        setLoading(false);
-                        Intent i = new Intent(this, QuizActivity.class);
-                        i.putExtra(QuizActivity.EXTRA_SET_TITLE, finalTopic);
-                        i.putExtra(QuizActivity.EXTRA_NUM_QUESTIONS, questionCount);
-                        i.putExtra(QuizActivity.EXTRA_TIMER_ENABLED, timerEnabled);
-                        i.putExtra(QuizActivity.EXTRA_TIME_SEC, finalTimeSec);
-                        i.putExtra(QuizActivity.EXTRA_QUESTIONS_JSON, quizJson);
-                        startActivity(i);
+                        new AlertDialog.Builder(this)
+                                .setTitle("Стиль квиза: " + style + " ✨")
+                                .setMessage("ИИ предлагает провести квиз в стиле '" + style + "'. Хотите попробовать?")
+                                .setPositiveButton("Да", (d, w) -> startQuizSequence(finalTopic, finalDiff, finalTimeSec, style))
+                                .setNegativeButton("Обычный", (d, w) -> startQuizSequence(finalTopic, finalDiff, finalTimeSec, "Normal"))
+                                .show();
                     });
                 } catch (Exception e) {
-                    runOnUiThread(() -> {
-                        setLoading(false);
-                        String msg = mapAiError(e);
-                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
-                        startOffline(finalTopic, finalDiff, questionCount, timerEnabled, finalTimeSec);
-                    });
+                    runOnUiThread(() -> startQuizSequence(finalTopic, finalDiff, finalTimeSec, "Normal"));
                 }
             });
+        });
+    }
+
+    private void startQuizSequence(String topic, int diff, int timeSec, String style) {
+        setLoading(true);
+        executor.execute(() -> {
+            try {
+                // 1. Проверяем кэш в базе
+                CachedQuiz cached = AppDatabase.getInstance(this).quizDao().getCachedQuiz(topic);
+
+                if (cached != null) {
+                    runOnUiThread(() -> {
+                        setLoading(false);
+                        launchQuiz(topic, 5, true, timeSec, cached.jsonContent);
+                    });
+                    return;
+                }
+
+                String apiKey = BuildConfig.GEMINI_API_KEY;
+                // Note: Updated generateQuizJson signature
+                String quizJson = AiQuizService.generateQuizJson(apiKey, topic, 5, diff, timeSec, style);
+
+                // 2. Сохраняем в кэш
+                AppDatabase.getInstance(this).quizDao().insertCachedQuiz(
+                        new CachedQuiz(topic, quizJson, System.currentTimeMillis())
+                );
+
+                runOnUiThread(() -> {
+                    setLoading(false);
+                    launchQuiz(topic, 5, true, timeSec, quizJson);
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    setLoading(false);
+                    Toast.makeText(this, "Ошибка ИИ: " + mapAiError(e), Toast.LENGTH_LONG).show();
+                    startOffline(topic, diff, 5, true, timeSec);
+                });
+            }
+        });
+    }
+
+    private void loadTrendingTopics() {
+        executor.execute(() -> {
+            try {
+                String apiKey = BuildConfig.GEMINI_API_KEY;
+                String topics = AiQuizService.getTrendingTopics(apiKey);
+                String[] split = topics.split(",");
+                
+                runOnUiThread(() -> {
+                    llTrendingContainer.removeAllViews();
+                    for (String t : split) {
+                        String topic = t.trim();
+                        if (topic.isEmpty()) continue;
+                        
+                        com.google.android.material.chip.Chip chip = new com.google.android.material.chip.Chip(this);
+                        chip.setText(topic);
+                        chip.setChipIconResource(android.R.drawable.ic_menu_search);
+                        chip.setOnClickListener(v -> etTopic.setText(topic));
+                        
+                        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.WRAP_CONTENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                        );
+                        lp.setMarginEnd(12);
+                        llTrendingContainer.addView(chip, lp);
+                    }
+                });
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private void setupAiAdvisor() {
+        cardAdvisor.setVisibility(View.VISIBLE);
+        refreshAdvisorInsight();
+        findViewById(R.id.btnRefreshAdvisor).setOnClickListener(v -> refreshAdvisorInsight());
+    }
+
+    private void refreshAdvisorInsight() {
+        tvAdvisorInsight.setText("AI анализирует ваши успехи...");
+        executor.execute(() -> {
+            try {
+                AiQuizService aiService = new AiQuizService();
+                ProgressionManager.Progress progress = ProgressionManager.getProgress(this);
+                String tip = aiService.getQuickTip(progress.level, progress.maxStreak);
+                runOnUiThread(() -> tvAdvisorInsight.setText(tip));
+            } catch (Exception e) {
+                runOnUiThread(() -> tvAdvisorInsight.setText("Знание — сила! Продолжайте учиться."));
+            }
+        });
+    }
+
+    private void showProgressionMenu() {
+        String[] options = {"Статистика и отчет ИИ", "Глобальный рейтинг", "Ежедневные задания"};
+        new AlertDialog.Builder(this)
+                .setTitle("Прогресс")
+                .setItems(options, (dialog, which) -> {
+                    if (which == 0) startActivity(new Intent(this, StatisticsActivity.class));
+                    else if (which == 1) startActivity(new Intent(this, LeaderboardActivity.class));
+                    else if (which == 2) showQuestsDialog();
+                })
+                .show();
+    }
+
+    private void showQuestsDialog() {
+        View dialogView = getLayoutInflater().inflate(R.layout.dialog_quests, null);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setView(dialogView)
+                .create();
+
+        LinearLayout container = dialogView.findViewById(R.id.llQuestsContainer);
+        List<QuestManager.Quest> quests = QuestManager.getDailyQuests(this);
+
+        for (QuestManager.Quest q : quests) {
+            View itemView = getLayoutInflater().inflate(R.layout.item_quest, container, false);
+            ((TextView) itemView.findViewById(R.id.tvQuestTitle)).setText(q.title);
+            ((TextView) itemView.findViewById(R.id.tvQuestReward)).setText("+" + q.rewardXp + " XP");
+            
+            com.google.android.material.progressindicator.LinearProgressIndicator pb = itemView.findViewById(R.id.pbQuest);
+            pb.setMax(q.goal);
+            pb.setProgress(q.progress);
+
+            Button btnClaim = itemView.findViewById(R.id.btnClaim);
+            ImageView ivCheck = itemView.findViewById(R.id.ivCheck);
+
+            if (q.rewardClaimed) {
+                ivCheck.setVisibility(View.VISIBLE);
+                btnClaim.setVisibility(View.GONE);
+            } else if (q.completed) {
+                btnClaim.setVisibility(View.VISIBLE);
+                ivCheck.setVisibility(View.GONE);
+                btnClaim.setOnClickListener(v -> {
+                    QuestManager.claimReward(this, q);
+                    updateProgressUI();
+                    dialog.dismiss();
+                    showQuestsDialog();
+                });
+            }
+
+            container.addView(itemView);
+        }
+
+        dialogView.findViewById(R.id.btnCloseQuests).setOnClickListener(v -> dialog.dismiss());
+        dialog.show();
+    }
+
+    private void setupDailyChallenge() {
+        // Выбираем тему на основе дня
+        long dayIndex = System.currentTimeMillis() / (1000 * 60 * 60 * 24);
+        String dailyTopic = DAILY_TOPICS[(int) (dayIndex % DAILY_TOPICS.length)];
+        tvDailyTopic.setText(dailyTopic);
+
+        cardDaily.setOnClickListener(v -> {
+            startDailyQuiz(dailyTopic);
+        });
+    }
+
+    private void startDailyQuiz(String topic) {
+        String apiKey = BuildConfig.GEMINI_API_KEY == null ? "" : BuildConfig.GEMINI_API_KEY.trim();
+        setLoading(true);
+
+        executor.execute(() -> {
+            try {
+                // Для ежедневного вызова всегда пытаемся получить свежий квиз или из кэша
+                CachedQuiz cached = AppDatabase.getInstance(this).quizDao().getCachedQuiz("DAILY_" + topic);
+                String json;
+                if (cached != null) {
+                    json = cached.jsonContent;
+                } else {
+                    json = AiQuizService.generateQuizJson(apiKey, topic, 10, 15, 1); // 10 вопросов, средний уровень
+                    AppDatabase.getInstance(this).quizDao().insertCachedQuiz(new CachedQuiz("DAILY_" + topic, json, System.currentTimeMillis()));
+                }
+
+                runOnUiThread(() -> {
+                    setLoading(false);
+                    Intent i = new Intent(this, QuizActivity.class);
+                    i.putExtra(QuizActivity.EXTRA_SET_TITLE, topic);
+                    i.putExtra(QuizActivity.EXTRA_NUM_QUESTIONS, 10);
+                    i.putExtra(QuizActivity.EXTRA_TIMER_ENABLED, true);
+                    i.putExtra(QuizActivity.EXTRA_TIME_SEC, 15);
+                    i.putExtra(QuizActivity.EXTRA_QUESTIONS_JSON, json);
+                    i.putExtra("isDaily", true);
+                    startActivity(i);
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    setLoading(false);
+                    Toast.makeText(this, "Не удалось загрузить вызов дня", Toast.LENGTH_SHORT).show();
+                });
+            }
         });
     }
 
@@ -203,11 +445,24 @@ public class MainActivity extends AppCompatActivity {
     protected void onResume() {
         super.onResume();
         updateProgressUI();
+        refreshAdvisorInsight();
     }
 
     private void updateProgressUI() {
+        SharedPreferences prefs = getSharedPreferences("app_prefs", MODE_PRIVATE);
+        String name = prefs.getString("user_name", "QuizMaster");
+        int avatarRes = prefs.getInt("user_avatar", R.drawable.ic_avatar_1);
+        
+        if (tvTitle != null) tvTitle.setText(name);
+        
+        ImageView ivAvatar = findViewById(R.id.ivAvatar);
+        if (ivAvatar != null) {
+            ivAvatar.setImageResource(avatarRes);
+        }
+
         ProgressionManager.Progress progress = ProgressionManager.getProgress(this);
         if (tvLevel != null) tvLevel.setText("Уровень " + progress.level);
+        if (tvStreak != null) tvStreak.setText("Рекорд: " + progress.maxStreak + " 🔥");
         if (pbExperience != null) {
             pbExperience.setProgress((int) (progress.percent * 100));
         }
@@ -380,6 +635,16 @@ public class MainActivity extends AppCompatActivity {
         startActivity(i);
     }
 
+    private void launchQuiz(String topic, int count, boolean timer, int time, String json) {
+        Intent i = new Intent(this, QuizActivity.class);
+        i.putExtra(QuizActivity.EXTRA_SET_TITLE, topic);
+        i.putExtra(QuizActivity.EXTRA_NUM_QUESTIONS, count);
+        i.putExtra(QuizActivity.EXTRA_TIMER_ENABLED, timer);
+        i.putExtra(QuizActivity.EXTRA_TIME_SEC, time);
+        i.putExtra(QuizActivity.EXTRA_QUESTIONS_JSON, json);
+        startActivity(i);
+    }
+
     private void setLoading(boolean loading) {
         progressAi.setVisibility(loading ? View.VISIBLE : View.GONE);
         btnStart.setEnabled(!loading);
@@ -398,5 +663,30 @@ public class MainActivity extends AppCompatActivity {
     protected void onDestroy() {
         super.onDestroy();
         executor.shutdownNow();
+    }
+
+    private void startSpeechToText() {
+        Intent intent = new Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, java.util.Locale.getDefault());
+        intent.putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Назовите тему квиза");
+        try {
+            startActivityForResult(intent, SPEECH_REQUEST_CODE);
+        } catch (Exception e) {
+            Toast.makeText(this, "Голосовой ввод не поддерживается", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == SPEECH_REQUEST_CODE && resultCode == RESULT_OK && data != null) {
+            java.util.ArrayList<String> results = data.getStringArrayListExtra(
+                    android.speech.RecognizerIntent.EXTRA_RESULTS);
+            if (results != null && !results.isEmpty()) {
+                etTopic.setText(results.get(0));
+            }
+        }
     }
 }

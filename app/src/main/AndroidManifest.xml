@@ -26,6 +26,10 @@
 
         <activity android:name=".QuizActivity" />
         <activity android:name=".ResultActivity" />
+        <activity android:name=".StatisticsActivity" />
+        <activity android:name=".SettingsActivity" />
+        <activity android:name=".LobbyActivity" />
+        <activity android:name=".ProfileActivity" />
     </application>
 
 </manifest>

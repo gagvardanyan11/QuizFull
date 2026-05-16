@@ -1,6 +1,7 @@
 package gagik.vardanyan.quiz;
 
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.CountDownTimer;
 import android.os.Handler;
@@ -12,7 +13,9 @@ import android.media.ToneGenerator;
 import android.view.View;
 import android.widget.TextView;
 
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import android.widget.Toast;
 
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.progressindicator.LinearProgressIndicator;
@@ -32,6 +35,7 @@ public class QuizActivity extends AppCompatActivity {
     public static final String EXTRA_TIMER_ENABLED = "extra_timer_enabled";
     public static final String EXTRA_TIME_SEC = "extra_time_sec";
     public static final String EXTRA_QUESTIONS_JSON = "extra_questions_json";
+    public static final String EXTRA_MIN_TIME_MS = "extra_min_time_ms";
 
     private TextView tvProgress;
     private TextView tvScore;
@@ -45,6 +49,8 @@ public class QuizActivity extends AppCompatActivity {
     private int score = 0;
     private int correctCount = 0;
     private final ArrayList<AnswerDetail> details = new ArrayList<>();
+    private final ArrayList<Long> timesTaken = new ArrayList<>();
+    private long questionStartTime;
     private int setResId = R.raw.questions;
     private String setTitle = null;
     private int numQuestions = 5;
@@ -58,10 +64,15 @@ public class QuizActivity extends AppCompatActivity {
     private ToneGenerator tone;
     private Vibrator vibrator;
 
+    private SoundManager soundManager;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        ThemeManager.applyTheme(this);
         setContentView(R.layout.activity_quiz);
+
+        soundManager = SoundManager.getInstance(this);
 
         tvProgress = findViewById(R.id.tvProgress);
         tvScore = findViewById(R.id.tvScore);
@@ -106,16 +117,62 @@ public class QuizActivity extends AppCompatActivity {
             optionButtons[i].setOnClickListener(v -> onAnswer(choice));
         }
 
+        findViewById(R.id.btnHint).setOnClickListener(v -> showHint());
+
         showQuestion();
+    }
+
+    private void showHint() {
+        if (locked) return;
+        
+        MaterialButton btnHint = findViewById(R.id.btnHint);
+        btnHint.setEnabled(false);
+        btnHint.setText("Ищу подсказку...");
+
+        new Thread(() -> {
+            try {
+                String apiKey = BuildConfig.GEMINI_API_KEY;
+                Question q = questions.get(index);
+                String optionsStr = String.join(", ", q.getOptions());
+                String hint = AiQuizService.getHint(apiKey, q.getText(), optionsStr);
+
+                runOnUiThread(() -> {
+                    new AlertDialog.Builder(this)
+                            .setTitle("Подсказка от ИИ 💡")
+                            .setMessage(hint)
+                            .setPositiveButton("Понятно", null)
+                            .setOnDismissListener(d -> {
+                                btnHint.setText("Подсказка использована");
+                                // We keep it disabled or maybe charge XP/points later
+                            })
+                            .show();
+                });
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    btnHint.setEnabled(true);
+                    btnHint.setText("Нужна подсказка? 💡");
+                    Toast.makeText(this, "Ошибка связи с ИИ", Toast.LENGTH_SHORT).show();
+                });
+            }
+        }).start();
     }
 
     private void showQuestion() {
         locked = false;
+        findViewById(R.id.btnHint).setEnabled(true);
+        findViewById(R.id.btnHint).setText("Нужна подсказка? 💡");
+
         Question q = questions.get(index);
+        questionStartTime = System.currentTimeMillis();
 
         tvProgress.setText("Вопрос " + (index + 1) + "/" + questions.size());
         tvScore.setText(String.valueOf(score));
+        
+        // Question fade-in animation
+        tvQuestion.setAlpha(0f);
+        tvQuestion.setTranslationY(20f);
         tvQuestion.setText(q.getText());
+        tvQuestion.animate().alpha(1f).translationY(0f).setDuration(400).start();
 
         for (int i = 0; i < optionButtons.length; i++) {
             optionButtons[i].setEnabled(true);
@@ -124,6 +181,16 @@ public class QuizActivity extends AppCompatActivity {
             optionButtons[i].setStrokeColor(getColorStateList(R.color.track_gray));
             optionButtons[i].setStrokeWidth(3);
             optionButtons[i].setText(q.getOptions().get(i));
+            
+            // Staggered entry animation for buttons
+            optionButtons[i].setAlpha(0f);
+            optionButtons[i].setTranslationY(30f);
+            optionButtons[i].animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setDuration(350)
+                    .setStartDelay(100 + (i * 50L))
+                    .start();
         }
 
         if (timerEnabled) {
@@ -149,7 +216,18 @@ public class QuizActivity extends AppCompatActivity {
             public void onTick(long millisUntilFinished) {
                 remainingMs = millisUntilFinished;
                 pbTime.setProgress((int) millisUntilFinished);
-                tvTimer.setText(((int) Math.ceil(millisUntilFinished / 1000.0)) + "с");
+                int sec = (int) Math.ceil(millisUntilFinished / 1000.0);
+                tvTimer.setText(sec + "с");
+                
+                if (sec <= 3) {
+                    soundManager.playTimer();
+                    tvTimer.setTextColor(getColor(R.color.wrong_bg));
+                    tvTimer.animate().scaleX(1.2f).scaleY(1.2f).setDuration(100)
+                            .withEndAction(() -> tvTimer.animate().scaleX(1f).scaleY(1f).setDuration(100).start())
+                            .start();
+                } else {
+                    tvTimer.setTextColor(getColor(R.color.brand_blue));
+                }
             }
 
             @Override
@@ -173,6 +251,8 @@ public class QuizActivity extends AppCompatActivity {
         if (locked) return;
         locked = true;
         stopTimer();
+        long timeTaken = System.currentTimeMillis() - questionStartTime;
+        timesTaken.add(timeTaken);
 
         Question q = questions.get(index);
         int correct = q.getCorrectIndex();
@@ -184,11 +264,18 @@ public class QuizActivity extends AppCompatActivity {
             correctCount++;
             int timeBonus = timerEnabled ? (int) (remainingMs / 1000L) * 50 : 0;
             score += 1000 + timeBonus;
+            soundManager.playCorrect();
+        } else {
+            soundManager.playWrong();
         }
+        ProgressionManager.updateStreak(this, isCorrect);
 
         details.add(new AnswerDetail(q.getText(), q.getOptions(), correct, choice, false));
 
-        playFeedback(isCorrect);
+        SharedPreferences prefs = getSharedPreferences("app_prefs", MODE_PRIVATE);
+        if (prefs.getBoolean("haptics_enabled", true)) {
+            playFeedback(isCorrect);
+        }
 
         optionButtons[correct].setBackgroundTintList(getColorStateList(R.color.correct_bg));
         optionButtons[correct].setTextColor(getColor(android.R.color.white));
@@ -209,6 +296,7 @@ public class QuizActivity extends AppCompatActivity {
     private void onTimeout() {
         if (locked) return;
         locked = true;
+        timesTaken.add((long) timeSec * 1000);
 
         Question q = questions.get(index);
         int correct = q.getCorrectIndex();
@@ -280,6 +368,10 @@ public class QuizActivity extends AppCompatActivity {
 
     private void finishToResult() {
         stopTimer();
+        long minTime = Long.MAX_VALUE;
+        for (long t : timesTaken) if (t < minTime) minTime = t;
+        if (timesTaken.isEmpty()) minTime = 0;
+
         Intent intent = new Intent(this, ResultActivity.class);
         intent.putExtra(EXTRA_SCORE, score);
         intent.putExtra(EXTRA_TOTAL, questions == null ? 0 : questions.size());
@@ -291,6 +383,7 @@ public class QuizActivity extends AppCompatActivity {
         intent.putExtra(EXTRA_TIMER_ENABLED, timerEnabled);
         intent.putExtra(EXTRA_TIME_SEC, timeSec);
         intent.putExtra(EXTRA_QUESTIONS_JSON, questionsJsonExtra);
+        intent.putExtra(EXTRA_MIN_TIME_MS, minTime);
         startActivity(intent);
         finish();
     }

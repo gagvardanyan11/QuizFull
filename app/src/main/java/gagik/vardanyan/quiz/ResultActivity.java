@@ -17,6 +17,7 @@ public class ResultActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        ThemeManager.applyTheme(this);
         setContentView(R.layout.activity_result);
 
         int score = getIntent().getIntExtra(QuizActivity.EXTRA_SCORE, 0);
@@ -45,15 +46,50 @@ public class ResultActivity extends AppCompatActivity {
         int accuracy = total > 0 ? (correct * 100 / total) : 0;
         tvAccuracy.setText(accuracy + "%");
 
+        if (accuracy == 100) {
+            com.airbnb.android.lottie.LottieAnimationView confetti = findViewById(R.id.lottieConfetti);
+            if (confetti != null) {
+                confetti.setVisibility(android.view.View.VISIBLE);
+                confetti.playAnimation();
+            }
+        }
+
+        // Save to Database
+        final String topic = setTitle != null ? setTitle : "Общая викторина";
+        final int finalScore = score;
+        final int finalTotal = total;
+        new Thread(() -> {
+            AppDatabase.getInstance(this).quizDao().insert(
+                    new QuizResult(topic, finalScore, finalTotal, System.currentTimeMillis())
+            );
+        }).start();
+
         // Progression: Earn XP (100 base + 50 per correct answer)
+        boolean isDaily = getIntent().getBooleanExtra("isDaily", false);
         int xpEarned = 100 + (correct * 50);
+        if (isDaily) {
+            xpEarned *= 2;
+            android.widget.Toast.makeText(this, "Вызов дня! Получено двойной опыт: " + xpEarned + " XP!", android.widget.Toast.LENGTH_SHORT).show();
+        }
+
         ProgressionManager.Progress oldProg = ProgressionManager.getProgress(this);
         ProgressionManager.addXp(this, xpEarned);
         ProgressionManager.Progress newProg = ProgressionManager.getProgress(this);
         
+        long minTimeMs = getIntent().getLongExtra(QuizActivity.EXTRA_MIN_TIME_MS, 0);
+        
+        // Check Achievements
+        AchievementManager.checkAchievements(this, score, correct, total, newProg.level, newProg.maxStreak,
+                getIntent().getStringExtra(QuizActivity.EXTRA_QUESTIONS_JSON) != null, minTimeMs);
+        
         if (newProg.level > oldProg.level) {
             android.widget.Toast.makeText(this, "Уровень повышен! Теперь ты " + newProg.level + " уровня!", android.widget.Toast.LENGTH_LONG).show();
         }
+
+        // Quest progression
+        QuestManager.updateProgress(this, "q1", correct);
+        QuestManager.updateProgress(this, "q2", 1);
+        if (accuracy == 100) QuestManager.updateProgress(this, "q3", 1);
 
         rvDetails.setLayoutManager(new LinearLayoutManager(this));
         rvDetails.setAdapter(new AnswerDetailAdapter(details));
